@@ -161,7 +161,7 @@ def inspect_source(path, *, strict_period=False):
     return Source(path, tuple(header), year, month, digest.hexdigest(), count, multiline, ". ".join(notes), fingerprint)
 
 
-def write_snapshot(spark, sources, destination, run_id, manifest):
+def read_bronze_sources(spark, sources, run_id):
     frames = []
     for source in sources:
         schema = T.StructType([T.StructField(name, T.StringType()) for name in source.header])
@@ -191,6 +191,11 @@ def write_snapshot(spark, sources, destination, run_id, manifest):
     for source in sources:
         if file_fingerprint(source.path) != source.fingerprint:
             raise ValueError(f"{source.path.name} changed before Bronze ingestion. Restore a stable copy and rerun.")
+    return snapshot
+
+
+def write_snapshot(spark, sources, destination, run_id, manifest):
+    snapshot = read_bronze_sources(spark, sources, run_id)
     (
         snapshot.write.format("delta").mode("overwrite")
         .option("overwriteSchema", True)
@@ -236,7 +241,7 @@ def append_audit(spark, bronze_dir, entries, run_id, version, status, reason=Non
     if rows:
         (
             spark.createDataFrame(rows, schema=AUDIT_SCHEMA).coalesce(1)
-            .write.format("delta").mode("append").save(str(bronze_dir / "ingestion_log"))
+            .write.format("delta").mode("append").save(f"{bronze_dir}/ingestion_log")
         )
 
 

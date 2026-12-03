@@ -223,21 +223,28 @@ def write_delta(frame: DataFrame, spark: SparkSession, path: Path, max_files: in
 
 
 def build_silver(spark: SparkSession, bronze_df: DataFrame, silver_dir: Path, run_id: str) -> DataFrame:
+    def write(name, frame, max_files):
+        return write_delta(frame, spark, silver_dir / name, max_files)
+
+    return materialize_silver(bronze_df, run_id, write)
+
+
+def materialize_silver(bronze_df, run_id, write):
+    """Reuse the same classification and quality gates for snapshots and month writes."""
     classified, issue_names = classify(bronze_df)
     flights = detect_duplicates(classified)
-    report = write_delta(
-        quality_report(flights, issue_names, NULL_FIELDS, run_id), spark, silver_dir / "quality_report", 1,
-    )
+    report = write("quality_report", quality_report(flights, issue_names, NULL_FIELDS, run_id), 1)
     summaries = report.collect()
     rejected_rows = sum(row["quarantined_rows"] for row in summaries)
 
     # Candidate review needs the accepted clean rows. Derived conditions alone
     # identify rejects, so the quarantine write does not need the duplicate join.
     rejected = classified.where(F.size("rejection_reasons") > 0) if rejected_rows else classified.limit(0)
-    quarantine = write_delta(
+    quarantine = write(
+        "quarantine",
         rejected.select("_raw_record.*", "rejection_reasons", F.col("_record_issues").alias("quality_issues"),
                         F.lit(run_id).alias("quality_run_id")),
-        spark, silver_dir / "quarantine", 2,
+        2,
     )
     for row in sorted(summaries, key=lambda summary: (summary["source_year"], summary["source_month"])):
         print(
@@ -253,11 +260,12 @@ def build_silver(spark: SparkSession, bronze_df: DataFrame, silver_dir: Path, ru
     empty_sources = [row["source_file"] for row in summaries if not row["silver_rows"]]
     if not summaries or empty_sources:
         sources = ", ".join(empty_sources) or "the Bronze snapshot"
-        raise ValueError(f"Silver has no usable records for {sources}. Review {silver_dir / 'quarantine'}.")
+        raise ValueError(f"Silver has no usable records for {sources}. Review the Silver quarantine table.")
 
-    silver = write_delta(
+    silver = write(
+        "flights",
         flights.where(F.size("rejection_reasons") == 0).drop("_raw_record", "rejection_reasons"),
-        spark, silver_dir / "flights", 8,
+        8,
     )
     saved_silver, saved_quarantine = silver.count(), quarantine.count()
     if (

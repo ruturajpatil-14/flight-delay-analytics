@@ -24,21 +24,27 @@ COUNT_MEASURES = {*COUNT_COLUMNS, CAUSE_COUNT}
 DOUBLE_MEASURES = (set(FLIGHT_COLUMNS) | set(CAUSE_MEASURES)) - COUNT_MEASURES
 
 
-def build_gold(spark: SparkSession, silver: DataFrame, gold_dir: Path, analyses: dict):
+def analytical_flights(silver):
+    return silver.withColumnRenamed("Origin", "origin").select(*ANALYTICAL_COLUMNS)
+
+
+def build_gold(spark: SparkSession, silver: DataFrame, gold_dir: Path | None, analyses: dict, *, write=None):
     # Silver preserves BTS's Origin field. Spark/Delta treat case-only names as
     # duplicates, so use the dashboard's exact lower-case spelling at the Gold boundary.
-    silver = silver.withColumnRenamed("Origin", "origin")
-    flights = silver.select(*ANALYTICAL_COLUMNS)
+    flights = analytical_flights(silver)
     tables = {}
     for name, analyze in analyses.items():
         if name not in GOLD_SCHEMAS:
             raise ValueError(f"Unknown Gold analysis {name}.")
-        path = str(gold_dir / name)
         table = analyze(flights)
         validate_schema(name, table)
-        # Each aggregate is small. A single file per write avoids many tiny Delta/Parquet files.
-        table.coalesce(1).write.format("delta").mode("overwrite").save(path)
-        tables[name] = spark.read.format("delta").load(path)
+        if write is not None:
+            tables[name] = write(name, table)
+        else:
+            path = str(gold_dir / name)
+            # Each aggregate fits in a single file for the V1 snapshot.
+            table.coalesce(1).write.format("delta").mode("overwrite").save(path)
+            tables[name] = spark.read.format("delta").load(path)
     validate_gold(flights, tables)
     return tables
 
