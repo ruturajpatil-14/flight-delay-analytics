@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Persistent private S3 storage for the flight analytics Delta lakehouse
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: Independent of the short-lived EC2 worker stack. S3 Standard holds sources, Delta history, and releases.
+    must:
+      - Preserve the lakehouse when removing any temporary worker.
+      - Limit object expiration to the staging prefix.
+Resources:
+  Lakehouse:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keeps Delta tables and the approved sources and evidence across batch executions.
+        must:
+          - Keep raw, Delta, manifests, reports and releases outside automatic expiry.
+    Properties:
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          - Id: ExpireTemporaryStaging
+            Status: Enabled
+            Prefix: staging/
+            ExpirationInDays: 7
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+          - Id: ClearStagingDeleteMarkers
+            Status: Enabled
+            Prefix: staging/
+            ExpiredObjectDeleteMarker: true
+      Tags:
+        - Key: Project
+          Value: flight-analytics
+        - Key: Purpose
+          Value: persistent-lakehouse
+  LakehousePolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref Lakehouse
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyPlainHttp
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt Lakehouse.Arn
+              - !Sub "${Lakehouse.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+Outputs:
+  BucketName:
+    Description: Private persistent Delta and artifact storage bucket.
+    Value: !Ref Lakehouse

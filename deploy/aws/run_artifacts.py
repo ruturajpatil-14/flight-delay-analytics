@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_PATTERN = re.compile(r"^On_Time_Reporting_Carrier_On_Time_Performance_.*_(\d{4})_(\d{1,2})\.csv$")
 BUNDLE_FILES = ("requirements.txt", "run_pipeline.py", "deploy/aws/worker.sh", "deploy/aws/run_artifacts.py")
 CSV_NAMES = ("airline_delay", "delay_reason", "departure_hour", "airport_hotspots", "route_hotspots")
+ROUTE_NAMES = ("route_departure_hour.csv", "route_delay_reason.csv")
+V2_OUTPUT_PATHS = tuple(f"{name}.csv" for name in CSV_NAMES) + tuple(
+    f"route_explorer/{name}" for name in ROUTE_NAMES
+)
 
 
 def utc_now():
@@ -98,17 +102,7 @@ def gzip_source(source, destination):
     return bytes_read, digest.hexdigest()
 
 
-def prepare(destination, raw_dir, run_id, expected_periods):
-    periods = month_keys(expected_periods)
-    sources = select_sources(raw_dir, periods)
-    raw_archives = destination / "raw"
-    raw_archives.mkdir()
-    input_items = []
-    for period, source in sorted(sources.items()):
-        file_size, checksum = gzip_source(source, raw_archives / f"{source.name}.gz")
-        input_items.append({"name": source.name, "period": period, "bytes": file_size, "sha256": checksum})
-
-    code = destination / "code.tar.gz"
+def archive_code(code):
     files = [ROOT / name for name in BUNDLE_FILES]
     files += sorted(file for folder in ("src", "dashboard") for file in (ROOT / folder).rglob("*.py"))
     with code.open("wb") as sink, gzip.GzipFile(filename="", mode="wb", fileobj=sink, mtime=0) as zipped:
@@ -130,20 +124,34 @@ def prepare(destination, raw_dir, run_id, expected_periods):
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         pass
+    return sha256(code), git_commit
+
+
+def prepare(destination, raw_dir, run_id, expected_periods):
+    periods = month_keys(expected_periods)
+    sources = select_sources(raw_dir, periods)
+    raw_archives = destination / "raw"
+    raw_archives.mkdir()
+    input_items = []
+    for period, source in sorted(sources.items()):
+        file_size, checksum = gzip_source(source, raw_archives / f"{source.name}.gz")
+        input_items.append({"name": source.name, "period": period, "bytes": file_size, "sha256": checksum})
+
+    digest, git_commit = archive_code(destination / "code.tar.gz")
     write_json(destination / "manifest.json", {
         "schema_version": 1,
         "run_id": run_id,
         "created_at": utc_now(),
         "periods": periods,
         "input_files": input_items,
-        "code_sha256": sha256(code),
+        "code_sha256": digest,
         "project_git_commit": git_commit,
     })
 
 
 def read_inputs(manifest_path, run_id):
     manifest = read_json(manifest_path)
-    if manifest.get("schema_version") != 1 or manifest.get("run_id") != run_id:
+    if manifest.get("schema_version") not in (1, 2) or manifest.get("run_id") != run_id:
         raise ValueError("The input manifest schema or run ID does not match the worker.")
     files = manifest["input_files"]
     if not files or manifest["periods"] != sorted({file["period"] for file in files}):
@@ -155,6 +163,13 @@ def read_inputs(manifest_path, run_id):
         year, month = map(int, match.groups())
         if f"{year:04d}-{month:02d}" != file["period"]:
             raise ValueError("A source filename disagrees with its manifest period.")
+        if manifest["schema_version"] == 2:
+            checksum = file.get("sha256", "")
+            if not re.fullmatch(r"[a-f0-9]{64}", checksum):
+                raise ValueError("The input manifest contains an invalid checksum.")
+            expected_key = f'raw/year={year:04d}/month={month:02d}/{checksum}/{file["name"]}.gz'
+            if file.get("object_key") != expected_key:
+                raise ValueError("The input manifest contains an unexpected raw object path.")
     if len(files) != len(manifest["periods"]):
         raise ValueError("Exactly one source file is required per listed month.")
     return manifest
@@ -240,6 +255,84 @@ def snapshot(manifest_path, summary_path, run_id, started, pipeline_seconds, wor
     })
 
 
+def cloud_release(manifest_path, pipeline_result, output_dir, summary_path, run_id, started, worker_ami):
+    from dashboard.data import read_table, reconcile_tables
+    from src.contracts import COUNT_COLUMNS
+
+    manifest = read_inputs(manifest_path, run_id)
+    result = read_json(pipeline_result)
+    if result.get("status") not in ("SUCCEEDED", "UNCHANGED"):
+        raise ValueError("The incremental pipeline has no successful processing result.")
+    active_sources = result["processed_sources"]
+    sources_by_period = {f'{source["year"]:04d}-{source["month"]:02d}': source for source in active_sources}
+    if len(sources_by_period) != len(active_sources):
+        raise ValueError("The pipeline output repeats an active source month.")
+    for entry in manifest["input_files"]:
+        active = sources_by_period.get(entry["period"], {})
+        if active.get("sha256") != entry["sha256"] or active.get("bytes") != entry["bytes"]:
+            raise ValueError(f"Processed checksum or source size differs for {entry['period']}.")
+
+    tables = {name: read_table(output_dir / f"{name}.csv", name) for name in CSV_NAMES}
+    reconcile_tables(tables)
+    by_period = {}
+    for (year, month), rows in tables["airline_delay"].groupby(["Year", "Month"]):
+        period = f"{year:04d}-{month:02d}"
+        counts = {key: int(rows[key].sum()) for key in COUNT_COLUMNS}
+        source = sources_by_period.get(period, {})
+        if (
+            counts["scheduled_flights"] != source.get("silver_rows")
+            or source.get("bronze_rows") != source["silver_rows"] + source["quarantined_rows"]
+        ):
+            raise ValueError(f"Bronze, Silver and Gold counts disagree for {period}.")
+        by_period[period] = counts
+    if set(by_period) != set(sources_by_period):
+        raise ValueError("The exported flight metrics omit processed months.")
+
+    outputs = {}
+    for name in V2_OUTPUT_PATHS:
+        path = output_dir / name
+        if name.startswith("route_explorer/"):
+            with path.open(newline="", encoding="utf-8") as stream:
+                reader = csv.DictReader(stream)
+                if not {"Year", "Month", "airline_code", "origin", "destination"}.issubset(reader.fieldnames or []):
+                    raise ValueError(f"Route Explorer output has an unexpected header: {name}")
+                seen = set()
+                count = 0
+                for row in reader:
+                    seen.add(f'{int(row["Year"]):04d}-{int(row["Month"]):02d}')
+                    count += 1
+            if not count or seen != set(by_period):
+                raise ValueError(f"Route Explorer output has incomplete reporting coverage: {name}")
+        else:
+            count = len(tables[path.stem])
+        outputs[name] = {"rows": count, "sha256": sha256(path), "bytes": path.stat().st_size}
+    java = subprocess.run(["java", "-version"], check=True, capture_output=True, text=True)
+    write_json(summary_path, {
+        **manifest,
+        "run_id": run_id,
+        "status": "succeeded",
+        "environment": "aws-ec2",
+        "worker_instance_type": "m7i-flex.large",
+        "worker_ami": worker_ami,
+        "aws_region": os.environ.get("AWS_DEFAULT_REGION"),
+        "started_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
+        "finished_at": utc_now(),
+        "pipeline_seconds": result["elapsed_seconds"],
+        "worker_elapsed_seconds": int(time.time()) - started,
+        "runtime_versions": {
+            "python": sys.version.split()[0], "java": (java.stderr or java.stdout).splitlines()[0],
+            **{package: version(package) for package in ("pyspark", "delta-spark", "pandas")},
+        },
+        "periods": sorted(by_period),
+        "changed_periods": result["changed_periods"],
+        "records_processed": result["records_processed"],
+        "processed_sources": active_sources,
+        "table_versions": result["table_versions"],
+        "flight_counts_by_period": by_period,
+        "outputs": outputs,
+    })
+
+
 def verify_log(directory, summary):
     log = directory / "run.log.gz"
     expected = summary["run_log"]
@@ -250,8 +343,9 @@ def verify_log(directory, summary):
 def verify_release(directory):
     summary = read_json(directory / "run.json")
     outputs = summary.get("outputs", {})
-    if summary.get("status") != "succeeded" or set(outputs) != {f"{name}.csv" for name in CSV_NAMES}:
-        raise ValueError("The batch did not publish a complete five-CSV release.")
+    expected_paths = set(V2_OUTPUT_PATHS) if summary.get("schema_version") == 2 else {f"{name}.csv" for name in CSV_NAMES}
+    if summary.get("status") != "succeeded" or set(outputs) != expected_paths:
+        raise ValueError("The batch did not publish all required analytical files.")
     verify_log(directory, summary)
     for filename, expected in outputs.items():
         path = directory / filename
@@ -301,6 +395,14 @@ def main():
     finish.add_argument("started", type=int)
     finish.add_argument("pipeline_seconds", type=int)
     finish.add_argument("worker_ami")
+    cloud = commands.add_parser("cloud-release")
+    cloud.add_argument("manifest", type=Path)
+    cloud.add_argument("pipeline_result", type=Path)
+    cloud.add_argument("output_dir", type=Path)
+    cloud.add_argument("summary", type=Path)
+    cloud.add_argument("run_id")
+    cloud.add_argument("started", type=int)
+    cloud.add_argument("worker_ami")
     commands.add_parser("verify-release").add_argument("directory", type=Path)
     commands.add_parser("verify-log").add_argument("directory", type=Path)
     cleanup = commands.add_parser("cleanup-inventory")
@@ -320,6 +422,9 @@ def main():
             verify_inputs(args.manifest, args.run_id, args.raw_dir)
         elif args.command == "snapshot":
             snapshot(args.manifest, args.summary, args.run_id, args.started, args.pipeline_seconds, args.worker_ami)
+        elif args.command == "cloud-release":
+            cloud_release(args.manifest, args.pipeline_result, args.output_dir, args.summary, args.run_id,
+                          args.started, args.worker_ami)
         elif args.command == "verify-release":
             verify_release(args.directory)
         elif args.command == "verify-log":
