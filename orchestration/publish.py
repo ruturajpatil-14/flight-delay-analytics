@@ -1,7 +1,6 @@
 """Build a candidate for the existing Hobby project, then promote it."""
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -31,8 +30,6 @@ def deploy(root, assets, production_url):
     link = read_json(frontend / ".vercel" / "project.json")
     if not all(link.get(key) for key in ("projectId", "orgId")):
         raise ValueError("Link frontend to the existing Vercel Hobby project before enabling publication")
-    if not os.environ.get("VERCEL_TOKEN"):
-        raise ValueError("Automated publication requires VERCEL_TOKEN in the scheduler environment")
     production_url = public_url(production_url)
     teams = json.loads(vercel(frontend, "api", "/v2/teams", "--raw"))["teams"]
     team = next((team for team in teams if team["id"] == link["orgId"]), None)

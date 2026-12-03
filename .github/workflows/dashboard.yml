@@ -1,9 +1,9 @@
-name: Verify portfolio dashboard
+name: Verify flight analytics
 
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'v2/**']
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,9 @@ jobs:
       - name: Verify weighted KPI calculations
         working-directory: frontend
         run: npm test
+      - name: Check TypeScript
+        working-directory: frontend
+        run: npm run typecheck
       - name: Build the static dashboard
         working-directory: frontend
         run: npm run build
@@ -42,3 +45,26 @@ jobs:
         run: |
           test -s frontend/out/index.html
           python -m scripts.release_dashboard --check --destination frontend/out/data
+
+  python-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install pinned pipeline dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test monthly partitions, recovery, releases and orchestration with local fixtures
+        env:
+          SPARK_LOCAL_IP: 127.0.0.1
+          FLIGHT_EXECUTION_MODE: dry-run
+          FLIGHT_AWS_APPROVED: "0"
+          FLIGHT_VERCEL_APPROVED: "0"
+        run: python -m unittest tests.test_metrics tests.test_sync_bts tests.test_refresh tests.test_route_release tests.test_aws_batch tests.test_incremental -v

@@ -1,8 +1,16 @@
-# Flight Delay Analytics
+# Flight Delay Analytics V2.0
 
-A PySpark Medallion pipeline and interactive dashboard for the C-DAC PGCP-BDA project. Analyze historical U.S. airline punctuality, cancellations, airport and route hotspots, and reported causes of delays. The portfolio release covers January–September 2026 and 5,298,998 scheduled flights in the BTS reporting-carrier dataset.
+An Automated Big Data Analytics Platform Using PySpark, Delta Lake and AWS
+
+A PySpark Medallion pipeline and interactive dashboard for the C-DAC PGCP-BDA project. Analyze historical U.S. airline punctuality, cancellations, airport and route hotspots, and reported causes of delays. The public V1 release covers January–September 2026 and 5,298,998 scheduled flights in the BTS reporting-carrier dataset.
 
 [Open the live Flight Delay Analytics dashboard](https://flight-delay-analytics-one.vercel.app/)
+
+## Problem and objectives
+
+Monthly BTS flight files arrive after the fact and may be revised. The project turns the raw records into consistent, filterable delay metrics and preserves source-level evidence for every release. V2 processes only new or revised reporting months after the initial baseline. It uses PySpark and Delta Lake for data processing, Apache Airflow for scheduling, CloudFormation for AWS resources, and Streamlit and Next.js for the dashboards.
+
+The V2 release workflow builds candidates locally or on a temporary EC2 worker. Public promotion and AWS provisioning each have an approval gate.
 
 ## Source and architecture
 
@@ -138,142 +146,70 @@ python3 -m unittest discover -v
 
 The tests cover source parsing and reuse, typed flights and quarantine, weighted metrics, airport/route reconciliation, the five Gold-to-CSV schemas, and rollback during CSV publication. The September integration tests independently reconcile the source and metrics and exercise the Streamlit pages and filters. With the Delta layers present, they also verify Bronze source types and metadata, Silver counts, and the contents of the persisted Gold tables against their CSV exports.
 
-## Known limitations
+## V2 monthly processing
 
-- The pipeline builds a batch snapshot. Adding or replacing a source file rebuilds the active Bronze dataset and downstream layers.
-- Delta commits are atomic per table. A run interrupted after an intermediate commit can leave the lake tables at different versions until the next successful full run. The dashboard stays on its last validated CSV publication.
-- Delta retains old versions and data files for time travel. Repeated writes and large date ranges increase disk use. Keeping or expiring history is a separate maintenance decision.
-- Monthly extracts cover reporting carriers and their reported operations. Cross-airline comparisons reflect differences in route and schedule mix, and cause minutes reflect BTS reporting attribution.
+Each reporting month is identified by its year, month and SHA-256 checksum. V2 filters Bronze, Silver and Gold computation to new, revised or interrupted months. It uses Delta `replaceWhere` on the target month partitions. Unchanged months keep their existing rows. The five public CSVs and two Route Explorer sidecars are assembled from the successful Delta versions across all reporting months.
 
-## Portfolio deployment
-
-The batch runs on a single temporary EC2 instance. CloudFormation provisions a private S3 bucket for compressed BTS files, and the instance runs the existing Bronze, Silver and Gold code on its own disk. The worker publishes five aggregate CSVs, a run record and a compressed log, then stops. The Next.js dashboard on Vercel serves a versioned copy of the aggregates. Date and airline filters, KPIs and charts update in the browser, so an AWS batch or account outage leaves the published release available.
-
-The December 3, 2026 release processed 2.40 GB of BTS CSV data and 5,298,998 scheduled flights on an `m7i-flex.large` in Mumbai (`ap-south-1`). The PySpark pipeline took 40 minutes and 20 seconds. Silver quarantined zero rows, and all five public data files matched the checksums of the independently generated local baseline.
-
-```mermaid
-flowchart LR
-    BTS["Monthly BTS files"] --> S3["Private S3 staging"]
-    S3 --> EC2["Temporary EC2 · PySpark and Delta"]
-    EC2 --> RESULT["Private S3 · validated Gold CSVs"]
-    RESULT --> SNAPSHOT["Versioned aggregate snapshot"]
-    SNAPSHOT --> VERCEL["Vercel · interactive Next.js dashboard"]
-```
-
-### Run a refresh on AWS
-
-Use an authenticated AWS CLI v2 profile for an active Free account and a Region that offers the eligible EC2 worker. The runner checks eligibility before provisioning. Replace the Region and run identifier as appropriate. The public snapshot below uses the nine available reporting months. [AWS Free account plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html)
+The V1 data and its code are available through the `v1.0` tag and the existing data folders. For a fresh V2 checkout, install the same Python and Java dependencies described above. Use a separate environment on Mac if you have an older environment with broken links or native extensions.
 
 ```bash
-export AWS_PROFILE=flight-analytics
-export AWS_REGION=ap-south-1
-STACK=flight-analytics-2026-jan-sep
-RUN_ID=2026-jan-sep
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" preflight
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" create "$RUN_ID"
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" upload 2026-01:2026-09
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" start
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" status
+python3.12 -m venv .venv-v2
+.venv-v2/bin/python -m pip install -r requirements.txt
+.venv-v2/bin/python run_pipeline.py --incremental --dry-run
+.venv-v2/bin/python run_pipeline.py --incremental --result-file output/v2/run.json
+.venv-v2/bin/python -m scripts.release_dashboard --source output/v2 --destination output/v2/public-data --require-route-explorer
 ```
 
-After `status` reports success, fetch the release into a new directory and build the public snapshot from the verified Gold exports. Keep the run record and log with the private batch artifacts. The stack retains its staging bucket so you can recover those artifacts before cleanup.
+For an existing validated V1 checkout, a one-time `--migrate-v1` run can build the V2 baseline from pinned V1 table versions and verify the original source checksums. [Migration and recovery](docs/INCREMENTAL_RECOVERY.md)
+
+## Route Explorer
+
+The Next.js dashboard has a dedicated directional Route Explorer. Choose origin, destination, reporting months and airlines. The view shows volume and the existing reliability metrics, comparable airline sample sizes, monthly trends, performance by scheduled local departure hour, and reported delay causes. Historical departure windows are descriptive. The release packages one detail file per origin and loads that file on selection. Streamlit can display the V2 route details using the same verified sidecars. [Data dictionary](docs/DATA_DICTIONARY.md)
 
 ```bash
-RELEASE="${TMPDIR:-/tmp}/flight-analytics-$RUN_ID"
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" fetch "$RELEASE"
-python3 -m scripts.release_dashboard --source "$RELEASE" --origin 'AWS EC2'
-python3 -m scripts.release_dashboard --check
+FLIGHT_DASHBOARD_OUTPUT_DIR=output/v2 .venv-v2/bin/python -m streamlit run app.py
 ```
 
-After verifying the local archive and snapshot, remove the resources created for this run.
+## Daily Airflow refresh
+
+Airflow runs locally at **08:30 IST** while the Mac and scheduler are running. The `bts_2026` DAG checks the BTS archive, stages validated inputs, plans affected months, runs the incremental batch, verifies the release, and records the result. Its cleanup task also runs after processing or publication failures. [BTS archive](https://transtats.bts.gov/PREZIP/) · [Workflow and failure recovery](docs/INCREMENTAL_RECOVERY.md)
+
+Start the Docker setup in dry-run mode or for local data processing.
 
 ```bash
-deploy/aws/batch.sh "$AWS_REGION" "$STACK" cleanup "$RELEASE"
-```
-
-### Verify and publish the dashboard
-
-For a local-data preview, run `python3 -m scripts.release_dashboard` from the project root to package the existing Gold exports with the `Local Spark` label. For either data source, verify the bundle and build with Node 22 or later.
-
-```bash
-python3 -m scripts.release_dashboard --check
-cd frontend
-npm ci
-npm test
-npm run build
-```
-
-Serve `frontend/out` locally to preview the production build. For Vercel, deploy `frontend` as the project root with Next.js and the default build command. The build includes only the five aggregate datasets and their manifest. Vercel requires no AWS credentials. The repository's dashboard workflow validates the release checksums, reconciles the aggregate tables, runs the KPI tests and builds the same dashboard. [Vercel Hobby plan](https://vercel.com/docs/plans/hobby)
-
-This checkout's `frontend` folder is linked to the Hobby project `flight-delay-analytics`. After building and verifying a refresh, run `npx vercel@latest deploy --prod` from that folder to update the public dashboard.
-
-## Daily Airflow sync for 2026
-
-On this Mac you can run standalone Airflow with the existing application environment.
-From the project directory, install Airflow once in a separate Python 3.12 environment:
-
-```sh
-python3.12 -m venv .venv-airflow
-.venv-airflow/bin/python -m pip install "apache-airflow==3.4.0" --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
-```
-
-Start the scheduler from the same directory. Use the application interpreter with
-Spark installed for `FLIGHT_PYTHON`:
-
-```sh
-export FLIGHT_ROOT="$PWD" FLIGHT_PYTHON="$PWD/.venv-local/bin/python"
-export AIRFLOW_HOME="$PWD/.airflow-local" AIRFLOW__CORE__DAGS_FOLDER="$PWD/orchestration/dags"
-export AIRFLOW__CORE__LOAD_EXAMPLES=false
-source .venv-airflow/bin/activate
-airflow standalone
-```
-
-Alternatively, start the containerized scheduler with Docker Compose:
-
-```sh
 docker compose up --build -d
-docker compose logs -f airflow
+FLIGHT_EXECUTION_MODE=local docker compose up -d
 ```
 
-Open [Airflow](http://localhost:8080), sign in with the standalone credentials from
-the startup logs, and unpause **bts_2026**. Choose **Trigger** to run immediately.
-The service checks daily at **08:30 India time (03:00 UTC)** while the scheduler is running.
-For the dashboard, start Streamlit from the same checkout with your application
-environment, e.g. `.venv-local/bin/python -m streamlit run app.py`. An open dashboard
-checks the five export files every 30 seconds and reloads when a publication changes.
-Existing month and airline selections still apply.
+Open Airflow, unpause `bts_2026`, and trigger a test run. For the native scheduler, use a dedicated Airflow Python environment and the separate application environment for Spark.
 
-The single Airflow task reads the [BTS reporting-carrier archive listing](https://transtats.bts.gov/PREZIP/)
-and downloads the complete monthly ZIP for each missing 2026 release. It recognizes
-both archive naming conventions and reuses existing CSVs, including September.
-Each run checks January through December even if a late 2026 release arrives in 2027.
-To start discovery at October, use
-`BTS_START_MONTH=10 docker compose up -d`. Set it back to 1 and trigger once to
-backfill earlier months. Previously acquired 2026 months remain in the analysis.
+```bash
+python3.12 -m venv .venv-v2-airflow
+.venv-v2-airflow/bin/python -m pip install "apache-airflow==3.4.0" \
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+export AIRFLOW_HOME="$PWD/.airflow-local-v2"
+export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="sqlite:///$AIRFLOW_HOME/airflow.db"
+export AIRFLOW__CORE__DAGS_FOLDER="$PWD/orchestration/dags" AIRFLOW__CORE__LOAD_EXAMPLES=false
+export FLIGHT_ROOT="$PWD" FLIGHT_PYTHON="$PWD/.venv-v2/bin/python"
+export FLIGHT_EXECUTION_MODE=dry-run
+.venv-v2-airflow/bin/airflow standalone
+```
 
-The synchronizer stages each download, checks the CSV member's ZIP CRC, validates
-the Bronze schema and verifies every row's reporting month before publishing the
-CSV under `data/raw/`. It runs the existing pipeline on a temporary folder of
-hard links to the 2026 inputs. The raw files, Delta tables and exports live in
-the shared checkout. The scheduler uses a separate Python environment from the
-Java 21 and PySpark application runtime. The first image build downloads the
-application dependencies, and Spark may download Delta jars on first use.
+[Open local Airflow](http://127.0.0.1:8080). The AWS and Vercel automation use the native scheduler's authenticated CLI environment. Follow the runbook to enable those modes after approval. [Cloud runbook](docs/AWS_RUNBOOK.md)
 
-The task log lists pending months, downloaded files and Spark progress. An unlisted
-month or an archive returning 404 stays pending. Network, validation and pipeline
-errors fail the task and trigger up to two retries, 15 minutes apart. After fixing
-a persistent error, clear the failed task or trigger a new run. The local manifest
-at `data/.bts-2026.json` tracks acquired files and the last successfully exported
-snapshot separately. A processing failure leaves the files available for retry.
-The first run processes existing 2026 inputs once. An unchanged successful run
-skips Spark. The DAG and file locks serialize runs on the same local filesystem.
+## AWS lakehouse and Vercel
 
-Stop native standalone with Ctrl+C, or use `docker compose down` for the container. Airflow keeps its metadata and logs
-in the named volume. The container needs write access to the shared project for
-publishing data and locks. On Linux, match its user to your project owner if needed.
-This deployment uses the official [Airflow standalone setup](https://airflow.apache.org/docs/apache-airflow/stable/start.html)
-for a local machine.
+CloudFormation defines an independent private S3 Standard bucket for validated source files, Delta tables and transaction logs, manifests, releases, and reports. A separate stack starts one time-limited EC2 worker. The writer lock serializes EC2 jobs and the worker uses its IAM role for S3. Cleanup removes the worker stack and retains the lakehouse.
 
-For a manual sync from the application environment, run
-`python sync_bts.py --start-month 1`. Run the offline acquisition tests with
-`python -m unittest tests.test_sync_bts -v`.
+The public site serves verified JSON and charts on Vercel Hobby. For V2, Airflow builds a Vercel candidate after local release checks and promotes the production domain after Vercel reports a ready build. The current public link serves the validated V1 release until V2 approval and publication. [Architecture diagrams](docs/ARCHITECTURE.md) · [AWS runbook](docs/AWS_RUNBOOK.md)
+
+The recorded V1 AWS batch on December 3, 2026 processed 5,298,998 records across nine months and 2.40 GB of input in 40 minutes and 20 seconds on an `m7i-flex.large` in Mumbai. That worker and staging bucket were removed. See the V2 report for measured local results, the cost estimate, and the cloud verification status. [Implementation report](FINAL_IMPLEMENTATION_REPORT.md) · [AWS cost summary](docs/AWS_COSTS.md)
+
+## Known limitations and future scope
+
+- Delta commits are atomic per table. Consumers use the successful-release manifest to read a consistent set of versions across the lakehouse.
+- The BTS checker tracks 2026. For an existing local seed it establishes its first remote revision observation when the archive provides validators. Later header changes trigger a byte-level comparison. A manually supplied revised CSV can be planned directly when validators are unavailable.
+- The Mac-hosted scheduler pauses when the machine or Airflow is off. The public site uses the last promoted static release while a batch is pending or fails verification.
+- The current writer lock fits one EC2 worker at a time. Multi-writer ingestion, other reporting years and scheduled refresh beyond the account's Free plan would each require a separate design decision.
+
+[Tests and benchmark evidence](FINAL_IMPLEMENTATION_REPORT.md)

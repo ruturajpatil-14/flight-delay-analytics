@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from orchestration.publish import deploy
 from orchestration.refresh import Refresh, SKIP, execute
 from orchestration.sources import read_json, stage_sources, write_json
 from sync_bts import record
@@ -99,6 +100,15 @@ class RefreshTests(unittest.TestCase):
         cloud.assert_called_once_with("completed", "fetch", refresh.work / "aws-release")
         self.assertEqual(details["aws_run_id"], "completed")
 
+    def test_preapproved_schedule_uses_named_id_only_for_the_expected_month(self):
+        with patch.dict(os.environ, {"FLIGHT_AWS_SCHEDULED_PERIOD": "2026-10"}):
+            refresh = Refresh(self.root, "scheduled", "aws")
+        plans = ['{"changed_periods": ["2026-10"], "candidate_hash": "ten"}',
+                 '{"changed_periods": ["2026-09", "2026-10"], "candidate_hash": "both"}']
+        with patch.object(refresh, "batch", side_effect=plans):
+            self.assertEqual(refresh.detect()[0]["worker_run_id"], "refresh-2026-10")
+            self.assertEqual(refresh.detect()[0]["worker_run_id"], "refresh-both")
+
     def test_invalid_exports_cannot_reach_a_publication(self):
         refresh = Refresh(self.root, "bad-gold", "aws")
         write_json(refresh.work / "process.json", {"details": {"origin": "AWS EC2", "exports": str(self.root)}})
@@ -107,6 +117,20 @@ class RefreshTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 execute(refresh, "verify_release")
         send.assert_not_called()
+
+    def test_vercel_never_promotes_a_failed_build(self):
+        frontend = self.root / "frontend"
+        write_json(frontend / ".vercel" / "project.json", {"projectId": "project", "orgId": "hobby"})
+        assets = self.root / "assets"
+        write_json(assets / "manifest.json", {"releaseId": "example"})
+        teams = '{"teams": [{"id": "hobby", "billing": {"plan": "hobby"}}]}'
+        build = '{"status": "error", "deployment": {"readyState": "ERROR"}}'
+        with patch.dict(os.environ, {"VERCEL_TOKEN": "test-token"}), \
+             patch("orchestration.publish.vercel", side_effect=[teams, build]) as cli:
+            with self.assertRaisesRegex(ValueError, "did not build a ready candidate"):
+                deploy(self.root, assets, "https://portfolio.vercel.app")
+        self.assertEqual(cli.call_count, 2)
+        self.assertIn("--skip-domain", cli.call_args.args)
 
 
 if __name__ == "__main__":

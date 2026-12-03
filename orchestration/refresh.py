@@ -29,12 +29,15 @@ class Refresh:
             "region": os.getenv("FLIGHT_AWS_REGION", "ap-south-1"),
             "stack": os.getenv("FLIGHT_LAKEHOUSE_STACK", "flight-analytics-v2-lakehouse"),
             "retry": os.getenv("FLIGHT_DAG_RETRY_SUFFIX") or os.getenv("FLIGHT_AWS_RETRY_SUFFIX", ""),
+            "scheduled_period": os.getenv("FLIGHT_AWS_SCHEDULED_PERIOD", ""),
         }
         self.mode = self.configuration["mode"]
         if self.mode not in {"dry-run", "local", "aws"}:
             raise ValueError("FLIGHT_EXECUTION_MODE must be dry-run, local, or aws")
         if not re.fullmatch(r"[a-z0-9]{0,7}", self.configuration.get("retry", "")):
             raise ValueError("Choose a retry suffix of up to seven lowercase letters or digits")
+        if not re.fullmatch(r"(?:2026-(?:0[1-9]|1[0-2]))?", self.configuration.get("scheduled_period", "")):
+            raise ValueError("A preapproved scheduled month must use 2026-MM")
 
     def command(self, *args, capture=False):
         env = {**os.environ, "FLIGHT_RAW_DIR": str(self.work / "inputs"),
@@ -79,7 +82,11 @@ class Refresh:
         latest = result.get("latest_run_id")
         if result["changed_periods"]:
             suffix = self.configuration.get("retry")
-            result["worker_run_id"] = "refresh-" + result["candidate_hash"][:24] + (f"-{suffix}" if suffix else "")
+            period = self.configuration.get("scheduled_period")
+            if period and result["changed_periods"] == [period] and not suffix:
+                result["worker_run_id"] = f"refresh-{period}"
+            else:
+                result["worker_run_id"] = "refresh-" + result["candidate_hash"][:24] + (f"-{suffix}" if suffix else "")
             return result, False
 
         # A finished AWS run may still need to be packaged or promoted after a failure.
