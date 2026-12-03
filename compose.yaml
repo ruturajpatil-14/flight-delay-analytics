@@ -1,0 +1,19 @@
+services:
+  airflow:
+    build:
+      context: .
+      dockerfile: orchestration/Dockerfile
+    command: standalone
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/flight/orchestration/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      FLIGHT_ROOT: /opt/flight
+      FLIGHT_PYTHON: /opt/flight-venv/bin/python
+      BTS_START_MONTH: ${BTS_START_MONTH:-1}
+    volumes:
+      - .:/opt/flight
+      - airflow-home:/opt/airflow
+volumes:
+  airflow-home:

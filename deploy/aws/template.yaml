@@ -1,0 +1,319 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Private staging and a short-lived EC2 worker for one validated flight analytics release
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: Private S3 inputs and artifacts, with one local Spark worker launched after inputs are staged.
+    must:
+      - Use the Free account-plan check in batch.sh before creating or starting the stack.
+      - The public site consumes a separately archived snapshot and has no AWS connection.
+Parameters:
+  RunId:
+    Type: String
+    Description: Unique release identifier for the S3 input and result prefix.
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
+  WorkerAmi:
+    Type: AWS::EC2::Image::Id
+    Description: Preflight-verified Canonical Ubuntu Server 24.04 amd64 AMI in this Region.
+  WorkerAz:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Availability Zone offering the eligible instance in this Region.
+  RunWorker:
+    Type: String
+    Description: Leave false until the input manifest has been uploaded.
+    Default: "false"
+    AllowedValues: ["false", "true"]
+Conditions:
+  LaunchWorker: !Equals [!Ref RunWorker, "true"]
+Resources:
+  BatchBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Holds compressed inputs and the completed batch release until locally verified.
+        must:
+          - Keep the bucket private, encrypted and retained on stack deletion.
+          - Remove the bucket explicitly after archiving the release and underlying evidence.
+    Properties:
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: RemoveAbandonedParts
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: Project
+          Value: flight-analytics
+        - Key: BatchRun
+          Value: !Ref RunId
+  BatchBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Enforces HTTPS for staging and result objects even after the stack is deleted.
+        must:
+          - Keep the retained policy with the retained bucket until both are cleaned up.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref BatchBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyPlainHttp
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BatchBucket.Arn
+              - !Sub "${BatchBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+  WorkerVpc:
+    Type: AWS::EC2::VPC
+    Condition: LaunchWorker
+    Properties:
+      CidrBlock: 10.77.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  WorkerSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: LaunchWorker
+    Properties:
+      VpcId: !Ref WorkerVpc
+      CidrBlock: 10.77.0.0/26
+      AvailabilityZone: !Ref WorkerAz
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: LaunchWorker
+  InternetAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: LaunchWorker
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref WorkerVpc
+  WorkerRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: LaunchWorker
+    Properties:
+      VpcId: !Ref WorkerVpc
+  PublicRoute:
+    Type: AWS::EC2::Route
+    Condition: LaunchWorker
+    DependsOn: InternetAttachment
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref WorkerRoutes
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: LaunchWorker
+    Properties:
+      SubnetId: !Ref WorkerSubnet
+      RouteTableId: !Ref WorkerRoutes
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: LaunchWorker
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Allows artifact and dependency downloads for the batch.
+        must:
+          - Keep inbound rules empty.
+    Properties:
+      GroupDescription: Outbound bootstrap and storage access for the batch worker
+      VpcId: !Ref WorkerVpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Condition: LaunchWorker
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The worker gets short-lived credentials from its instance profile.
+        must:
+          - Read only this run's inputs and write only its results.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RunArtifacts
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${BatchBucket.Arn}/runs/${RunId}/inputs/*"
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub "${BatchBucket.Arn}/runs/${RunId}/results/*"
+  WorkerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: LaunchWorker
+    Properties:
+      Roles:
+        - !Ref WorkerRole
+  Worker:
+    Type: AWS::EC2::Instance
+    Condition: LaunchWorker
+    DependsOn: [PublicRoute, SubnetRoutes, BatchBucketPolicy]
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Runs the existing filesystem-based PySpark and Delta pipeline on Ubuntu with an 8 GiB VM.
+        must:
+          - Set RunWorker only after validating staged inputs and Free Plan eligibility.
+          - Stop the instance after publication or on the runtime deadline.
+          - Keep its disk disposable and carry audit evidence in the run release.
+    Properties:
+      ImageId: !Ref WorkerAmi
+      InstanceType: m7i-flex.large
+      IamInstanceProfile: !Ref WorkerProfile
+      InstanceInitiatedShutdownBehavior: stop
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+          GroupSet:
+            - !Ref WorkerSecurityGroup
+          SubnetId: !Ref WorkerSubnet
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            Encrypted: true
+            DeleteOnTermination: true
+            VolumeSize: 30
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-spark-batch"
+        - Key: Project
+          Value: flight-analytics
+      UserData:
+        Fn::Base64: !Sub |
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+          export AWS_DEFAULT_REGION='${AWS::Region}' AWS_RETRY_MODE=standard AWS_MAX_ATTEMPTS=7
+          export AWS_PAGER="" DEBIAN_FRONTEND=noninteractive
+          bucket='${BatchBucket}'
+          run_id='${RunId}'
+          ami='${WorkerAmi}'
+          started=$(date -u +%s)
+          batch_dir=$(mktemp -d /var/tmp/flight-batch.XXXXXXXX)
+          logfile="$batch_dir/run.log"
+          project="$batch_dir/project"
+          mkdir -p "$project"
+          exec 5>&1 6>&2
+          exec > >(tee -a "$logfile" /dev/console) 2>&1
+          logger_pid=$!
+          finish() {
+            code=$?
+            trap - EXIT
+            set +e
+            if [ "$code" -ne 0 ]; then
+              echo "Batch failed with status $code"
+              python3 - "$batch_dir/run.json" "$run_id" "$code" "$started" <<'PY'
+          import datetime
+          import json
+          import sys
+          path, run_id, code, started = sys.argv[1:]
+          with open(path, "w", encoding="utf-8") as stream:
+              json.dump({
+                  "run_id": run_id,
+                  "status": "failed",
+                  "exit_code": int(code),
+                  "started_at": datetime.datetime.fromtimestamp(int(started), datetime.timezone.utc).isoformat(),
+                  "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              }, stream)
+          PY
+            fi
+            exec 1>&5 2>&6
+            wait "$logger_pid"
+            if command -v aws >/dev/null && [ -s "$batch_dir/run.json" ]; then
+              gzip -n -c "$logfile" > "$batch_dir/run.log.gz"
+              python3 - "$batch_dir/run.json" "$batch_dir/run.log.gz" <<'PYJSON'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+          summary, compressed_log = map(Path, sys.argv[1:])
+          data = json.loads(summary.read_text())
+          with compressed_log.open("rb") as stream:
+              data["run_log"] = {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                                 "bytes": compressed_log.stat().st_size}
+          summary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+          PYJSON
+              if aws s3 cp "$batch_dir/run.log.gz" "s3://$bucket/runs/$run_id/results/run.log.gz" --only-show-errors; then
+                aws s3 cp "$batch_dir/run.json" "s3://$bucket/runs/$run_id/results/run.json" --only-show-errors
+              fi
+            fi
+            /usr/sbin/shutdown -h now
+            exit "$code"
+          }
+          trap finish EXIT
+          systemd-run --unit=flight-batch-deadline --on-active=90m /usr/sbin/shutdown -h now
+          apt-get -o DPkg::Lock::Timeout=120 update
+          apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends ca-certificates curl unzip
+          curl -fsSL --retry 5 --max-time 300 https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$batch_dir/aws.zip"
+          unzip -q "$batch_dir/aws.zip" -d "$batch_dir"
+          "$batch_dir/aws/install" --update
+          aws s3 cp "s3://$bucket/runs/$run_id/inputs/code.tar.gz" "$batch_dir/code.tar.gz" --only-show-errors
+          aws s3 cp "s3://$bucket/runs/$run_id/inputs/manifest.json" "$batch_dir/input-manifest.json" --only-show-errors
+          python3 - "$batch_dir/input-manifest.json" "$batch_dir/code.tar.gz" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          with Path(sys.argv[2]).open("rb") as stream:
+              actual = hashlib.file_digest(stream, "sha256").hexdigest()
+          if actual != manifest["code_sha256"]:
+              raise SystemExit("The staged code archive does not match its manifest.")
+          PY
+          tar -xzf "$batch_dir/code.tar.gz" -C "$project"
+          cd "$project"
+          bash deploy/aws/worker.sh "$bucket" "$run_id" "$batch_dir" "$started" "$ami"
+Outputs:
+  BucketName:
+    Description: Private staging and result bucket. Preserve the release before deleting this bucket.
+    Value: !Ref BatchBucket
+  RunIdentifier:
+    Description: Identifier bound to this stack and its staged artifacts.
+    Value: !Ref RunId
+  WorkerInstanceId:
+    Condition: LaunchWorker
+    Description: Temporary instance ID for console output and teardown checks.
+    Value: !Ref Worker
