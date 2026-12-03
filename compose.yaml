@@ -11,7 +11,9 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       FLIGHT_ROOT: /opt/flight
       FLIGHT_PYTHON: /opt/flight-venv/bin/python
-      BTS_START_MONTH: ${BTS_START_MONTH:-1}
+      FLIGHT_EXECUTION_MODE: ${FLIGHT_EXECUTION_MODE:-dry-run}
+      FLIGHT_THROUGH_MONTH: ${FLIGHT_THROUGH_MONTH:-12}
+      FLIGHT_CHECK_BTS: ${FLIGHT_CHECK_BTS:-1}
     volumes:
       - .:/opt/flight
       - airflow-home:/opt/airflow
