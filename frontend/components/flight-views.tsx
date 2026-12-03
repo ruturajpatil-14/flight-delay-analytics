@@ -14,7 +14,7 @@ import type { AirlineGroup, AirportGroup, HourGroup, RouteGroup } from "../lib/a
 import { useTable } from "../lib/use-flight-data";
 import { AirportScatter, CauseBars, HourChart, RankBars } from "./graphs";
 import { KPIGrid } from "./overview";
-import { countColumn, DataTable, Feedback, Loading, metricColumn, NumberField, Panel, scopeOptions, Segmented, Select } from "./ui";
+import { countColumn, DataTable, Explore, Feedback, Loading, metricColumn, NumberField, Panel, scopeOptions, Segmented, Select } from "./ui";
 import type { Column } from "./ui";
 
 type ViewProps = { manifest: Manifest; scope: Scope };
@@ -173,7 +173,8 @@ export function RoutesView({ manifest, scope }: ViewProps) {
         <NumberField label="Minimum completed flights for ranking" value={minimum} change={setMinimum} />
       </div>
       {selected && (
-        <Panel title={selected.detail.label} description={`${count(selected.totals.scheduled_flights)} scheduled · ${count(selected.totals.completed_flights)} completed flights`}>
+        <Panel title={selected.detail.label} description={`${count(selected.totals.scheduled_flights)} scheduled · ${count(selected.totals.completed_flights)} completed flights`}
+          action={<Explore page={`explorer/${selected.detail.origin}/${selected.detail.destination}`}>Explore this route</Explore>}>
           <KPIGrid totals={selected.totals} />
         </Panel>
       )}

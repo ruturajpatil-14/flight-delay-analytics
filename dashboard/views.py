@@ -5,9 +5,10 @@ import streamlit as st
 
 from dashboard.charts import AMBER, BLUE, airport_scatter, cause_chart, hour_chart, ranked_flights
 from dashboard.metrics import (
-    METRICS, cause_breakdown, format_metric, hotspot_ranking, summarize,
+    METRICS, cause_breakdown, format_metric, hotspot_ranking, period_keys, summarize,
 )
 from src.contracts import UNKNOWN_HOUR
+from src.route_contracts import ROUTE_CAUSES, ROUTE_HOURS
 
 AIRLINES_2026 = {
     "AA": "American Airlines", "AS": "Alaska Airlines", "B6": "JetBlue Airways",
@@ -29,6 +30,7 @@ LABELS = {
     "airport_code": "Airport",
     "city": "City",
     "route": "Route",
+    "period": "Reporting month",
     "hour_label": "Local hour",
     "scheduled_flights": "Scheduled flights",
     "completed_flights": "Completed flights",
@@ -293,6 +295,8 @@ def route_hotspots(tables, _):
         with st.container(key="route-kpis"):
             for col, metric in zip(st.columns(4), metrics):
                 col.metric(METRICS[metric][0], format_metric(row[metric], metric), border=True)
+        if ROUTE_HOURS in tables and ROUTE_CAUSES in tables:
+            route_details(tables, origin, destination, minimum)
 
     ranked = hotspot_ranking(routes, minimum)
     if ranked.empty:
@@ -316,6 +320,39 @@ def route_hotspots(tables, _):
         routes.sort_values("late_arrivals", ascending=False),
         ("route", *PUNCTUALITY_COLUMNS, SIGNED_DELAY), key="route_table",
     )
+
+
+def route_details(tables, origin, destination, minimum):
+    def selected(name):
+        frame = tables[name]
+        return frame.loc[frame["origin"].eq(origin) & frame["destination"].eq(destination)]
+
+    flights = selected("route_hotspots")
+    by_airline = summarize(flights, ("airline_code",)).sort_values("scheduled_flights", ascending=False)
+    st.subheader("Airlines on this route")
+    st.caption("Flight counts show the sample size for each rate.")
+    table(by_airline, ("airline_code", *PUNCTUALITY_COLUMNS, SIGNED_DELAY), key="route_airlines")
+    by_month = summarize(flights, ("Year", "Month"))
+    by_month["period"] = period_keys(by_month)
+    st.subheader("Monthly route trends")
+    table(by_month.sort_values("period"), ("period", "scheduled_flights", LATE_RATE, SIGNED_DELAY),
+          key="route_months")
+
+    hours = hours_summary(selected(ROUTE_HOURS))
+    hours = hours.loc[hours["departure_hour"] != UNKNOWN_HOUR]
+    st.subheader("Delay by local departure hour")
+    st.caption("Historical late arrivals by scheduled time at the origin airport.")
+    if hours[LATE_RATE].notna().any():
+        chart(hour_chart(hours, LATE_RATE, hour_extrema(hours, LATE_RATE, minimum)), "route_hours")
+    else:
+        no_data()
+
+    causes = cause_breakdown(selected(ROUTE_CAUSES))
+    st.subheader("Reported route delay causes")
+    if causes["share"].notna().any():
+        chart(cause_chart(causes, "share"), "route_causes")
+    else:
+        no_data()
 
 
 def delay_reasons(tables, _):

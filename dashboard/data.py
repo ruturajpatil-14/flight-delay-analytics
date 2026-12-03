@@ -13,13 +13,14 @@ from src.contracts import (
     CAUSE_COLUMNS, CAUSE_COUNT, COUNT_COLUMNS, FLIGHT_COLUMNS, GRAINS, MINUTE_COLUMNS,
     OUTPUT_DIR, PERIOD_AIRLINE, SCHEMAS,
 )
+from src.route_contracts import ROUTE_CAUSES, ROUTE_GRAIN, ROUTE_HOURS, ROUTE_SCHEMAS
 
 INTEGER = {"Year", "Month", "departure_hour", CAUSE_COUNT, *COUNT_COLUMNS}
 FLOAT = {*MINUTE_COLUMNS, *CAUSE_COLUMNS}
 
 
 def read_table(path: Path, name: str):
-    columns = SCHEMAS[name]
+    columns = (SCHEMAS | ROUTE_SCHEMAS)[name]
     dtypes = {
         col: "int64" if col in INTEGER else "float64" if col in FLOAT else "string"
         for col in columns
@@ -31,7 +32,7 @@ def read_table(path: Path, name: str):
         with warnings.catch_warnings():
             warnings.simplefilter("error", pd.errors.ParserWarning)
             frame = pd.read_csv(stream, dtype=dtypes, keep_default_na=False, na_values=[""], index_col=False)
-    grain = list(GRAINS[name])
+    grain = list((GRAINS | {ROUTE_CAUSES: ROUTE_GRAIN, ROUTE_HOURS: (*ROUTE_GRAIN, "departure_hour")})[name])
     if frame.empty:
         raise ValueError(f"{path.name} has no records.")
     if frame[grain].isna().any().any() or frame.duplicated(grain).any():
@@ -40,10 +41,10 @@ def read_table(path: Path, name: str):
         raise ValueError(f"{path.name} contains an invalid reporting period.")
     if name == "airport_hotspots" and not frame["airport_role"].isin(("origin", "destination")).all():
         raise ValueError(f"{path.name} contains an invalid airport role.")
-    if name == "departure_hour" and not frame["departure_hour"].between(-1, 23).all():
+    if name in {"departure_hour", ROUTE_HOURS} and not frame["departure_hour"].between(-1, 23).all():
         raise ValueError(f"{path.name} contains an invalid scheduled departure hour.")
 
-    if name == "delay_reason":
+    if name in {"delay_reason", ROUTE_CAUSES}:
         minutes = frame[list(CAUSE_COLUMNS)].to_numpy()
         if np.isinf(minutes).any() or (minutes < 0).any() or (frame[CAUSE_COUNT] < 0).any():
             raise ValueError(f"{path.name} contains invalid cause counts or minutes.")
@@ -108,6 +109,11 @@ def load_tables(output_dir=OUTPUT_DIR):
     lock_path = output_dir.parent / ".flight-analytics.lock"
     with lock_path.open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
+        sidecars = {name: output_dir / "route_explorer" / f"{name}.csv" for name in ROUTE_SCHEMAS}
+        found = {name: path for name, path in sidecars.items() if path.is_file()}
+        if found and found.keys() != sidecars.keys():
+            raise ValueError("The Route Explorer exports are incomplete. Refresh the full V2 release.")
+        paths.update(found)
         snapshot = []
         for name, path in paths.items():
             stat = path.stat()

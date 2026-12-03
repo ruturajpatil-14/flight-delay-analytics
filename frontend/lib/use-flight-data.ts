@@ -1,22 +1,39 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { parseManifest, parseTable } from "./data";
+import { parseManifest, parseRouteShard, parseTable } from "./data";
 import type { Datasets, Manifest, TableName } from "./data";
 
 type LoadState<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "error"; message: string };
 type Request<T> = () => Promise<T>;
 
 const requests = new Map<string, Promise<unknown>>();
+const routeRequests = new Map<string, Promise<unknown>>();
+
+function requestCache(key: string) {
+  return key.startsWith("route:") ? routeRequests : requests;
+}
 
 function cached<T>(key: string, load: Request<T>): Promise<T> {
-  const existing = requests.get(key);
-  if (existing) return existing as Promise<T>;
+  const cache = requestCache(key);
+  const existing = cache.get(key);
+  if (existing) {
+    if (cache === routeRequests) {
+      cache.delete(key);
+      cache.set(key, existing);
+    }
+    return existing as Promise<T>;
+  }
   const pending = load().catch(error => {
-    requests.delete(key);
+    if (cache.get(key) === pending) cache.delete(key);
     throw error;
   });
-  requests.set(key, pending);
+  cache.set(key, pending);
+  // Route files are individually small. Keep memory bounded during exploration.
+  if (cache === routeRequests && cache.size > 6) {
+    const oldest = cache.keys().next().value;
+    if (oldest) cache.delete(oldest);
+  }
   return pending;
 }
 
@@ -59,7 +76,7 @@ function useRequest<T>(key: string | null, request: Request<T>) {
     return () => { active = false; };
   }, [key, request, attempt]);
   const retry = useCallback(() => {
-    if (key) requests.delete(key);
+    if (key) requestCache(key).delete(key);
     setResult(null);
     setAttempt(previous => previous + 1);
   }, [key]);
@@ -80,5 +97,16 @@ export function useTable<K extends TableName>(manifest: Manifest | undefined, na
     return parseTable(await snapshotJson(path, manifest.tables[name]), manifest, name);
   }, [manifest, name]);
   const key = manifest && enabled ? `${manifest.releaseId}:${name}` : null;
+  return useRequest(key, load);
+}
+
+export function useRouteDetails(manifest: Manifest, origin: string | null) {
+  const info = origin ? manifest.routeExplorer?.origins[origin] : undefined;
+  const load = useCallback(async () => {
+    if (!origin || !info) throw new Error("No Route Explorer data is available for this origin.");
+    const path = `/data/routes/${origin}.json?release=${encodeURIComponent(manifest.releaseId)}`;
+    return parseRouteShard(await snapshotJson(path, info), manifest, origin);
+  }, [manifest, origin, info]);
+  const key = info ? `route:${manifest.releaseId}:${origin}` : null;
   return useRequest(key, load);
 }

@@ -1,9 +1,9 @@
 "use client";
 
 import {
-  Area, AreaChart, CartesianGrid, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis,
+  Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { count, formatHour, formatMetric, shortCount } from "../lib/data";
+import { count, formatHour, formatMetric, formatPeriod, shortCount } from "../lib/data";
 import type { Metric } from "../lib/data";
 
 export type HourPoint = { hour: number; value: number | null; scheduled: number; completed: number };
@@ -70,6 +70,42 @@ export function AirportScatter({ data }: { data: AirportPoint[] }) {
         </ScatterChart>
       </ResponsiveContainer>
       <figcaption className="chart-caption">Completed flights (log scale) · Late arrivals (%)</figcaption>
+    </figure>
+  );
+}
+
+export type MonthlyMeasure = "scheduled" | "late" | "signed";
+export type MonthlyPoint = { period: string; value: number | null; scheduled: number; completed: number };
+
+const monthTick = new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+
+export function MonthlyChart({ data, measure }: { data: readonly MonthlyPoint[]; measure: MonthlyMeasure }) {
+  const formatTick = (value: number) => measure === "scheduled" ? shortCount(value) : chartTick(value, measure);
+  return (
+    <figure className="chart-wrap" aria-label="Monthly performance of the selected directional route">
+      <ResponsiveContainer width="100%" height={250} minWidth={160} debounce={40}>
+        <LineChart data={data} margin={{ top: 15, right: 15, bottom: 6, left: -9 }} accessibilityLayer>
+          <CartesianGrid vertical={false} stroke="#e7ebe4" />
+          <XAxis dataKey="period" tickLine={false} axisLine={false} tickMargin={10}
+            tick={{ fontSize: 11, fill: "#556561" }} minTickGap={18}
+            tickFormatter={value => monthTick.format(new Date(`${value}-01T00:00:00Z`))} />
+          <YAxis tickLine={false} axisLine={false} tickMargin={7} tick={{ fontSize: 11, fill: "#556561" }}
+            tickFormatter={formatTick} width={60} tickCount={5} />
+          <Tooltip content={({ active, payload }) => {
+            const point = payload?.[0]?.payload as MonthlyPoint | undefined;
+            if (!active || !point || point.value === null) return null;
+            const value = measure === "scheduled" ? `${count(point.value)} scheduled flights` : formatMetric(point.value, measure);
+            return (
+              <div className="chart-tooltip">
+                <strong>{formatPeriod(point.period)} · {value}</strong>
+                <span>{count(point.completed)} completed flights</span>
+              </div>
+            );
+          }} />
+          <Line dataKey="value" stroke="#286b65" strokeWidth={2.6} dot={{ r: 3 }} activeDot={{ r: 5 }}
+            isAnimationActive={false} connectNulls={false} />
+        </LineChart>
+      </ResponsiveContainer>
     </figure>
   );
 }

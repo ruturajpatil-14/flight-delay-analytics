@@ -1,6 +1,8 @@
 """Streamlit entry point. The dashboard reads analytical CSVs only."""
 
 from datetime import date
+import os
+from pathlib import Path
 
 import streamlit as st
 
@@ -8,6 +10,7 @@ from dashboard import views
 from dashboard.data import load_tables
 from dashboard.metrics import filter_rows, period_keys
 from src.contracts import OUTPUT_DIR, SCHEMAS
+from src.route_contracts import ROUTE_SCHEMAS
 
 PAGES = {
     "Overview": views.overview,
@@ -77,11 +80,13 @@ def multiselect(label, options, key, *, format_func=str, placeholder):
     )
 
 
-def publication_signature():
+def publication_signature(output_dir=OUTPUT_DIR):
     signature = []
-    for name in SCHEMAS:
+    paths = [output_dir / f"{name}.csv" for name in SCHEMAS]
+    paths.extend(output_dir / "route_explorer" / f"{name}.csv" for name in ROUTE_SCHEMAS)
+    for path in paths:
         try:
-            stat = (OUTPUT_DIR / f"{name}.csv").stat()
+            stat = path.stat()
             signature.append((stat.st_ino, stat.st_mtime_ns))
         except FileNotFoundError:
             signature.append(None)
@@ -89,8 +94,8 @@ def publication_signature():
 
 
 @st.fragment(run_every="30s")
-def watch_publication(displayed):
-    if publication_signature() != displayed:
+def watch_publication(displayed, output_dir):
+    if publication_signature(output_dir) != displayed:
         st.rerun()
 
 
@@ -102,9 +107,10 @@ def main():
     st.sidebar.divider()
     st.sidebar.subheader("Filters")
 
-    watch_publication(publication_signature())
+    output_dir = Path(os.getenv("FLIGHT_DASHBOARD_OUTPUT_DIR", str(OUTPUT_DIR))).resolve()
+    watch_publication(publication_signature(output_dir), output_dir)
     try:
-        tables = load_tables()
+        tables = load_tables(output_dir)
     except (OSError, ValueError) as error:
         st.title("Flight Delay Analytics")
         st.error(str(error))

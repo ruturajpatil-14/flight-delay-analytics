@@ -99,12 +99,13 @@ function ProcessingRun({ manifest }: { manifest: Manifest }) {
   const duration = seconds < 60 ? `${seconds} sec` : `${Math.floor(seconds / 60)} min ${seconds % 60} sec`;
   const size = run.rawBytes >= 1e9 ? `${(run.rawBytes / 1e9).toFixed(2)} GB` : `${(run.rawBytes / 1e6).toFixed(1)} MB`;
   return (
-    <Panel title="Snapshot processing" description="Execution details for the complete published snapshot">
+    <Panel title="Snapshot processing" description={run.latestBatch ? "Latest AWS batch and total reporting coverage" : "Execution details for the complete published snapshot"}>
       <dl className="execution-grid">
         <div><dt>Compute</dt><dd>{run.instanceType} · {run.region}</dd></div>
         <div><dt>Runtime</dt><dd>Spark {run.sparkVersion} · Delta {run.deltaVersion}</dd></div>
         <div><dt>Pipeline time</dt><dd>{duration}</dd></div>
-        <div><dt>Input and flights</dt><dd>{size} · {count(run.scheduledFlights)} scheduled</dd></div>
+        <div><dt>Total dataset</dt><dd>{size} · {count(run.scheduledFlights)} scheduled</dd></div>
+        {run.latestBatch && <div><dt>Latest batch</dt><dd>{count(run.latestBatch.records)} records · {count(run.latestBatch.periods.length)} months</dd></div>}
       </dl>
     </Panel>
   );

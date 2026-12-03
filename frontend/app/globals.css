@@ -264,3 +264,15 @@ tbody tr:hover { background: #f3f7f2; }
 @media (prefers-reduced-motion: no-preference) {
   button, .navigation a { transition: background-color .15s ease, color .15s ease; }
 }
+
+.route-explorer-controls .field { flex: 1; max-width: 290px; min-width: min(165px, 100%); }
+.route-explorer-controls button { min-height: 39px; display: inline-flex; align-items: center; gap: 5px; }
+.route-explorer-controls button:disabled { opacity: .53; }
+.route-cities { margin: -3px 0 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.route-cities svg { flex: none; color: var(--teal-deep); }
+.route-hour-highlights { margin: 12px 0; }
+.route-hour-highlights h3 { margin: 0 0 7px; font-size: 13px; }
+.route-hour-highlights ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 8px; flex-wrap: wrap; }
+.route-hour-highlights li { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: #f3f6ef; font-size: 11px; }
+.route-hour-highlights li span { color: var(--muted); }
+.route-history-note { margin: 8px 0 12px; }

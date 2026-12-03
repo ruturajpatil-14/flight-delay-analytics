@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowUpRight, CalendarDays, Clock4, Compass, Gauge, LayoutGrid, MapPin, Plane, RotateCcw, Route, TimerReset,
+  ArrowUpRight, CalendarDays, Clock4, Compass, Gauge, LayoutGrid, Map, MapPin, Plane, RotateCcw, Route, TimerReset,
 } from "lucide-react";
 import { AIRLINE_NAMES, availableAirlines, count, formatPeriod, periodRange, rollup, selectRows } from "../lib/data";
 import { useManifest, useTable } from "../lib/use-flight-data";
 import { AirlinesView, AirportsView, CausesView, DepartureView, RoutesView } from "./flight-views";
 import { Overview, OverviewSkeleton } from "./overview";
+import { RouteExplorer } from "./route-explorer";
+import type { RouteDirection } from "./route-explorer";
 import { Feedback, Loading, MultiSelect } from "./ui";
 
 const NAV = {
@@ -15,6 +17,7 @@ const NAV = {
   departure: { name: "Departure Hours", title: "Departure hours", description: "See how arrival delays vary by scheduled takeoff time.", icon: Clock4 },
   airports: { name: "Airport Hotspots", title: "Airport hotspots", description: "Compare arrival performance by origin or destination airport.", icon: MapPin },
   routes: { name: "Route Hotspots", title: "Route hotspots", description: "Compare flight performance by nonstop direction.", icon: Route },
+  explorer: { name: "Route Explorer", title: "Route explorer", description: "Explore historic flights between two airports in a selected direction.", icon: Map },
   causes: { name: "Delay Reasons", title: "Delay reasons", description: "Explore what carriers reported about delayed flights.", icon: TimerReset },
   airlines: { name: "Airline Reliability", title: "Airline reliability", description: "Compare completion, cancellation and arrival performance by carrier.", icon: Gauge },
 } as const;
@@ -23,14 +26,16 @@ type Page = keyof typeof NAV;
 const NAV_PAGES = Object.keys(NAV) as Page[];
 const SOURCE = "https://www.transtats.bts.gov/TableInfo.asp?gnoyr_VQ=FGJ";
 
-function useView(): Page {
-  const [view, setView] = useState<Page>("overview");
+function useView() {
+  const [view, setView] = useState<{ page: Page; direction?: RouteDirection }>({ page: "overview" });
   useEffect(() => {
     function sync() {
       const fragment = window.location.hash.slice(1);
-      if (fragment !== "dashboard-content") {
-        setView(NAV_PAGES.includes(fragment as Page) ? fragment as Page : "overview");
-      }
+      if (fragment === "dashboard-content") return;
+      const [page, origin, destination] = fragment.split("/");
+      const direction = page === "explorer" && /^[A-Z0-9]{3}$/.test(origin ?? "") && /^[A-Z0-9]{3}$/.test(destination ?? "")
+        ? { origin, destination } : undefined;
+      setView({ page: NAV_PAGES.includes(page as Page) ? page as Page : "overview", direction });
     }
     function onChange() {
       sync();
@@ -73,7 +78,7 @@ function airlineLabel(code: string) {
 const releaseDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
 export function Dashboard() {
-  const page = useView();
+  const { page, direction } = useView();
   const manifestResponse = useManifest();
   const manifest = manifestResponse.state === "ready" ? manifestResponse.data : undefined;
   const airlineResponse = useTable(manifest, "airline_delay");
@@ -136,6 +141,7 @@ export function Dashboard() {
             page === "departure" ? <DepartureView manifest={manifest} scope={scope} /> :
             page === "airports" ? <AirportsView manifest={manifest} scope={scope} /> :
             page === "routes" ? <RoutesView manifest={manifest} scope={scope} /> :
+            page === "explorer" ? <RouteExplorer key={`${direction?.origin}|${direction?.destination}`} manifest={manifest} scope={scope} initial={direction} /> :
             page === "causes" ? <CausesView manifest={manifest} scope={scope} /> :
             <AirlinesView rows={filtered} />
           ) : <Feedback heading="No flights match the reporting filters" detail="Choose another reporting month or airline." />)}

@@ -29,6 +29,13 @@ const COLUMNS: Record<TableName, readonly string[]> = {
   route_hotspots: [...DIMENSIONS, "origin", "destination", ...FLIGHT_COLUMNS],
 };
 
+const ROUTE_DIMENSIONS = [...DIMENSIONS, "origin", "destination"] as const;
+const ROUTE_HOUR_COLUMNS = [...ROUTE_DIMENSIONS, "departure_hour", ...FLIGHT_COLUMNS];
+const ROUTE_CAUSE_COLUMNS = [...ROUTE_DIMENSIONS, "flights_with_reported_causes", ...CAUSES.map(cause => cause.key)];
+
+type RouteAsset = { hours: number; causes: number; bytes: number; sha256: string };
+type RouteRelease = { origins: Record<string, RouteAsset> };
+
 export type TableInfo = { columns: string[]; rows: number; bytes: number; sha256: string };
 export type Execution = {
   region: string;
@@ -38,6 +45,7 @@ export type Execution = {
   pipelineSeconds: number;
   scheduledFlights: number;
   rawBytes: number;
+  latestBatch?: { periods: string[]; records: number; rawBytes: number };
 };
 
 export type Manifest = {
@@ -50,6 +58,7 @@ export type Manifest = {
   airlinesByPeriod: Record<string, string[]>;
   tables: Record<TableName, TableInfo>;
   execution?: Execution;
+  routeExplorer?: RouteRelease;
 };
 
 export type FlightTotals = Record<Field, number>;
@@ -60,6 +69,10 @@ export type Hour = Flight & { hour: number };
 export type Airport = Flight & { role: "origin" | "destination"; code: string; city: string | null };
 export type Route = Flight & { origin: string; destination: string };
 export type CauseRow = Grain & { causes: Record<Cause, number | null> };
+type Direction = Pick<Route, "origin" | "destination">;
+export type RouteHour = Hour & Direction;
+export type RouteCause = CauseRow & Direction & { reportedFlights: number };
+export type RouteShard = { hours: RouteHour[]; causes: RouteCause[] };
 
 export type Datasets = {
   airline_delay: Flight[];
@@ -119,6 +132,32 @@ function codes(values: unknown, field: string, pattern: RegExp) {
   return result;
 }
 
+function requireColumns(value: unknown, columns: readonly string[], name: string) {
+  if (!Array.isArray(value) || value.length !== columns.length || columns.some((field, index) => field !== value[index])) {
+    throw new Error(`The data release has unexpected columns for ${name}.`);
+  }
+}
+
+function parseRouteRelease(value: unknown): RouteRelease {
+  const input = object(value);
+  requireColumns(input.hourColumns, ROUTE_HOUR_COLUMNS, "route departure hours");
+  requireColumns(input.causeColumns, ROUTE_CAUSE_COLUMNS, "route delay causes");
+  const entries = Object.entries(object(input.origins));
+  if (!entries.length) throw new Error("The Route Explorer release is empty.");
+  const origins: RouteRelease["origins"] = {};
+  for (const [name, rawInfo] of entries) {
+    const origin = code(name, "route origin", AIRPORT_PATTERN);
+    const info = object(rawInfo);
+    origins[origin] = {
+      hours: integer(info.hours, "route hour rows", 1),
+      causes: integer(info.causes, "route cause rows", 1),
+      bytes: integer(info.bytes, "route asset bytes", 1),
+      sha256: code(info.sha256, "route checksum", /^[0-9a-f]{64}$/),
+    };
+  }
+  return { origins };
+}
+
 export function parseManifest(value: unknown): Manifest {
   const input = object(value);
   if (input.version !== 1) throw new Error("Unsupported data release.");
@@ -145,10 +184,7 @@ export function parseManifest(value: unknown): Manifest {
   for (const name of TABLES) {
     const info = object(sourceTables[name]);
     const columns = COLUMNS[name];
-    if (!Array.isArray(info.columns) || info.columns.length !== columns.length
-      || columns.some((field, index) => field !== (info.columns as unknown[])[index])) {
-      throw new Error(`The data release has unexpected columns for ${name}.`);
-    }
+    requireColumns(info.columns, columns, name);
     tables[name] = {
       columns: [...columns],
       rows: integer(info.rows, `${name} rows`, 1),
@@ -170,8 +206,19 @@ export function parseManifest(value: unknown): Manifest {
       scheduledFlights: integer(run.scheduledFlights, "scheduled flights", 1),
       rawBytes: integer(run.rawBytes, "raw files size", 1),
     };
+    if (run.latestBatch !== undefined) {
+      const batch = object(run.latestBatch);
+      const batchPeriods = codes(batch.periods, "processed months", PERIOD_PATTERN);
+      if (batchPeriods.some(period => !periods.includes(period))) throw new Error("Invalid processed months.");
+      execution.latestBatch = {
+        periods: batchPeriods,
+        records: integer(batch.records, "processed records"),
+        rawBytes: integer(batch.rawBytes, "processed input size", 0, execution.rawBytes),
+      };
+    }
   }
-  return { version: 1, releaseId, producedAt, origin, periods, airlines, airlinesByPeriod, tables, execution };
+  const routeExplorer = input.routeExplorer === undefined ? undefined : parseRouteRelease(input.routeExplorer);
+  return { version: 1, releaseId, producedAt, origin, periods, airlines, airlinesByPeriod, tables, execution, routeExplorer };
 }
 
 function readTotals(row: unknown[], start: number): FlightTotals {
@@ -192,6 +239,31 @@ function readTotals(row: unknown[], start: number): FlightTotals {
   };
 }
 
+function readGrain(row: unknown[], manifest: Manifest): Grain {
+  const year = integer(row[0], "year", 1900, 9999);
+  const month = integer(row[1], "month", 1, 12);
+  const period = `${year}-${String(month).padStart(2, "0")}`;
+  const airline = code(row[2], "airline", CODE_PATTERN);
+  if (!manifest.airlinesByPeriod[period]?.includes(airline)) {
+    throw new Error("An unexpected carrier or month was found in a released table.");
+  }
+  return { year, period, airline };
+}
+
+function readCauses(row: unknown[], start: number): CauseRow["causes"] {
+  const causes = {} as CauseRow["causes"];
+  for (const [index, { key }] of CAUSES.entries()) {
+    const minutes = row[start + index];
+    causes[key] = minutes === null ? null : numeric(minutes, key);
+    if (causes[key] !== null && causes[key] < 0) throw new Error("Invalid reported cause minutes.");
+  }
+  return causes;
+}
+
+function readDirection(row: unknown[]): Direction {
+  return { origin: code(row[3], "origin", AIRPORT_PATTERN), destination: code(row[4], "destination", AIRPORT_PATTERN) };
+}
+
 export function parseTable<K extends TableName>(value: unknown, manifest: Manifest, name: K): Datasets[K] {
   const input = object(value);
   const info = manifest.tables[name];
@@ -201,14 +273,7 @@ export function parseTable<K extends TableName>(value: unknown, manifest: Manife
 
   const results = input.rows.map((row: unknown) => {
     if (!Array.isArray(row) || row.length !== info.columns.length) throw new Error(`Invalid row in ${name}.`);
-    const year = integer(row[0], "year", 1900, 9999);
-    const month = integer(row[1], "month", 1, 12);
-    const period = `${year}-${String(month).padStart(2, "0")}`;
-    const airline = code(row[2], "airline", CODE_PATTERN);
-    if (!manifest.airlinesByPeriod[period]?.includes(airline)) {
-      throw new Error(`An unexpected carrier or month was found in ${name}.`);
-    }
-    const base = { year, period, airline };
+    const base = readGrain(row, manifest);
     switch (name) {
       case "airline_delay":
         return { ...base, totals: readTotals(row, 3) };
@@ -221,23 +286,43 @@ export function parseTable<K extends TableName>(value: unknown, manifest: Manife
           city: row[5] === null ? null : text(row[5], "city"), totals: readTotals(row, 6),
         };
       case "route_hotspots":
-        return {
-          ...base, origin: code(row[3], "origin", AIRPORT_PATTERN),
-          destination: code(row[4], "destination", AIRPORT_PATTERN), totals: readTotals(row, 5),
-        };
-      case "delay_reason": {
+        return { ...base, ...readDirection(row), totals: readTotals(row, 5) };
+      case "delay_reason":
         integer(row[3], "flights with reported causes");
-        const causes = {} as CauseRow["causes"];
-        for (const [index, { key }] of CAUSES.entries()) {
-          const minutes = row[index + 4];
-          causes[key] = minutes === null ? null : numeric(minutes, key);
-          if (causes[key] !== null && causes[key] < 0) throw new Error("Invalid reported cause minutes.");
-        }
-        return { ...base, causes };
-      }
+        return { ...base, causes: readCauses(row, 4) };
     }
   });
   return results as Datasets[K];
+}
+
+export function parseRouteShard(value: unknown, manifest: Manifest, origin: string): RouteShard {
+  const info = manifest.routeExplorer?.origins[origin];
+  const input = object(value);
+  if (!info || !Array.isArray(input.hours) || input.hours.length !== info.hours
+    || !Array.isArray(input.causes) || input.causes.length !== info.causes) {
+    throw new Error("Invalid Route Explorer row counts.");
+  }
+
+  function check(row: unknown, columns: number) {
+    if (!Array.isArray(row) || row.length !== columns) throw new Error("Malformed Route Explorer row.");
+    const direction = readDirection(row);
+    if (direction.origin !== origin) throw new Error("The Route Explorer origin does not match its data file.");
+    return { ...readGrain(row, manifest), ...direction };
+  }
+
+  const hours = input.hours.map((row: unknown) => {
+    const base = check(row, ROUTE_HOUR_COLUMNS.length);
+    const values = row as unknown[];
+    return { ...base, hour: integer(values[5], "route departure hour", -1, 23), totals: readTotals(values, 6) };
+  });
+  const causes = input.causes.map((row: unknown) => {
+    const base = check(row, ROUTE_CAUSE_COLUMNS.length);
+    const values = row as unknown[];
+    return {
+      ...base, reportedFlights: integer(values[5], "flights with reported causes"), causes: readCauses(values, 6),
+    };
+  });
+  return { hours, causes };
 }
 
 export function availableAirlines(manifest: Manifest, periods: readonly string[]) {

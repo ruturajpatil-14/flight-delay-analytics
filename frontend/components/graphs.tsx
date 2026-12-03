@@ -6,6 +6,7 @@ import type { CauseSummary, FlightTotals, Metric } from "../lib/data";
 
 const chartLoading = () => <div className="chart-placeholder" role="status">Loading chart…</div>;
 export const HourChart = dynamic(() => import("./charts").then(module => module.HourChart), { ssr: false, loading: chartLoading });
+export const MonthlyChart = dynamic(() => import("./charts").then(module => module.MonthlyChart), { ssr: false, loading: chartLoading });
 export const AirportScatter = dynamic(() => import("./charts").then(module => module.AirportScatter), { ssr: false, loading: chartLoading });
 
 export function CauseBars({ rows, measure }: { rows: readonly CauseSummary[]; measure: "share" | "minutes" }) {
