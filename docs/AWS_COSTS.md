@@ -15,10 +15,10 @@
 
 The subtotal is **$0.70**. A conservative 18% India GST allowance brings it to **$0.83**. This is an estimate before credits, including about **$0.08 per month** for the 3 GB storage allowance before tax and any ongoing requests. Tax treatment and credit application depend on the AWS account. [AWS Asia-Pacific tax rates](https://aws.amazon.com/tax-help/apac-vat-rates/)
 
-The 3 GB figure is a billing allowance. Persistent bytes must be measured from S3 after approval and verification, including retained versions. The initial job processes January–August. The second job processes September and compares all January–September aggregates with V1. Run IDs are approved in advance and each worker has a configurable deadline. The EC2 instance, EBS volume and public IPv4 end with the worker.
+The preflight allowance was 3 GB. The baseline covered January–August, and the second job processed September. Both jobs used preapproved IDs and a 70-minute worker deadline. The EC2 instance, EBS volume and public IPv4 ended with each worker.
 
-## Account and actual evidence
+## Measured resource use and account evidence
 
-The AWS Free Tier API reported **Free and active**, with **$119.96998** in remaining credits and an expiration of **March 10, 2027**. This is a point-in-time observation. Check the account again immediately before creating AWS resources. The CLI's existing sign-in may need renewal even though the connected AWS tool can read the account plan.
+The two workers added up to **53 min 35 sec** from EC2 launch to CloudFormation stack deletion. At the regional listed rates, that conservative interval corresponds to about **$0.10** in EC2, gp3 and IPv4 charges before credits and tax. The S3 storage audit counted **258 object versions** totaling **812,731,456 bytes** (about **0.76 GiB**) after cleanup. The estimated storage cost at that size is about **$0.02 per month** before credits, tax, requests and transfer. Staging accounted for 88,570 bytes and expires under the staging-only lifecycle rule.
 
-The V1 run took 40 minutes and 20 seconds on the same instance family. A V1 billing line attributable to that run was unavailable during this audit. V2 cloud provisioning remains behind the approval gate. Budgeted charges and measured usage should be reported separately once the V2 runs complete. [Cloud execution and cleanup](AWS_RUNBOOK.md)
+The AWS Free Tier API confirmed the plan remained **Free and active**, with expiration on **March 10, 2027**. The credit balance was **$119.969980** before the first run and **$119.888609** at the post-run check. The observed **$0.081371** decrease is for the account and cannot be assigned to this project from the available billing evidence. The published rates and resource durations above are separate estimates. [Cloud execution and cleanup](AWS_RUNBOOK.md)

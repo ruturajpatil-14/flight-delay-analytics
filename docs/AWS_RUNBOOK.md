@@ -52,6 +52,12 @@ A successful V2 batch archives the seven CSVs, the run report and a compressed l
 
 For scheduled publication, the local Airflow environment needs the project link in `frontend/.vercel/project.json`, `FLIGHT_VERCEL_URL` for its production domain, and access to the authenticated local Vercel CLI or a token supplied through the environment. Set `FLIGHT_VERCEL_APPROVED=1` only after approval. Airflow verifies that the linked account is on Hobby, creates a production candidate without assigning the existing domain, and promotes a ready build. [Vercel deployment options](https://vercel.com/docs/cli/deploy) · [Vercel promotion](https://vercel.com/docs/cli/promote)
 
+If the Mac's Python installation reports a missing HTTPS CA store, set the trusted certificate bundle in the scheduler shell before starting Airflow. The BTS discovery and Vercel manifest checks use Python's HTTPS verification.
+
+```bash
+export SSL_CERT_FILE="$(.venv-v2/bin/python -m certifi)"
+```
+
 ## Cleanup and storage retention
 
 Check the worker stack is gone, the instance is terminated, and its root EBS volume and public IPv4 address are released. The worker uses a public IPv4 address for outgoing package downloads and has no inbound security group rules. It requests no Elastic IP, NAT gateway or load balancer. The persistent bucket remains available after worker cleanup.

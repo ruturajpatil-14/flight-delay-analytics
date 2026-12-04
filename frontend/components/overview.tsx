@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { BellRing, CircleMinus, Clock3, Gauge } from "lucide-react";
-import { formatHour, formatMetric, count, metricValue, selectRows, sumCauses } from "../lib/data";
+import { formatHour, formatMetric, count, metricValue, periodRange, selectRows, sumCauses } from "../lib/data";
 import type { FlightTotals, Manifest, Scope } from "../lib/data";
 import { hourExtrema, hourPoints, hotspots, summarizeAirports, summarizeHours, summarizeRoutes } from "../lib/analysis";
 import { useTable } from "../lib/use-flight-data";
@@ -103,9 +103,9 @@ function ProcessingRun({ manifest }: { manifest: Manifest }) {
       <dl className="execution-grid">
         <div><dt>Compute</dt><dd>{run.instanceType} · {run.region}</dd></div>
         <div><dt>Runtime</dt><dd>Spark {run.sparkVersion} · Delta {run.deltaVersion}</dd></div>
-        <div><dt>Pipeline time</dt><dd>{duration}</dd></div>
+        <div><dt>{run.latestBatch ? "Latest batch time" : "Pipeline time"}</dt><dd>{duration}</dd></div>
         <div><dt>Total dataset</dt><dd>{size} · {count(run.scheduledFlights)} scheduled</dd></div>
-        {run.latestBatch && <div><dt>Latest batch</dt><dd>{count(run.latestBatch.records)} records · {count(run.latestBatch.periods.length)} months</dd></div>}
+        {run.latestBatch && <div><dt>Latest batch</dt><dd>{count(run.latestBatch.records)} records · {periodRange(run.latestBatch.periods)}</dd></div>}
       </dl>
     </Panel>
   );

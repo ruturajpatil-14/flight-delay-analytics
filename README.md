@@ -201,9 +201,9 @@ export FLIGHT_EXECUTION_MODE=dry-run
 
 CloudFormation defines an independent private S3 Standard bucket for validated source files, Delta tables and transaction logs, manifests, releases, and reports. A separate stack starts one time-limited EC2 worker. The writer lock serializes EC2 jobs and the worker uses its IAM role for S3. Cleanup removes the worker stack and retains the lakehouse.
 
-The public site serves verified JSON and charts on Vercel Hobby. For V2, Airflow builds a Vercel candidate after local release checks and promotes the production domain after Vercel reports a ready build. The current public link serves the validated V1 release until V2 approval and publication. [Architecture diagrams](docs/ARCHITECTURE.md) · [AWS runbook](docs/AWS_RUNBOOK.md)
+The public site serves the January–September 2026 V2 release on Vercel Hobby. Airflow verifies the release and builds a Vercel candidate. A ready candidate can be promoted to the existing production domain after approval. The dashboard's **Snapshot processing** panel shows the latest Spark batch and the full reporting coverage. [Live dashboard](https://flight-delay-analytics-one.vercel.app/) · [Architecture diagrams](docs/ARCHITECTURE.md) · [AWS runbook](docs/AWS_RUNBOOK.md)
 
-The recorded V1 AWS batch on December 3, 2026 processed 5,298,998 records across nine months and 2.40 GB of input in 40 minutes and 20 seconds on an `m7i-flex.large` in Mumbai. That worker and staging bucket were removed. See the V2 report for measured local results, the cost estimate, and the cloud verification status. [Implementation report](FINAL_IMPLEMENTATION_REPORT.md) · [AWS cost summary](docs/AWS_COSTS.md)
+The V2 AWS baseline processed **4,728,732** January–August records in **40 min 28 sec** of Spark pipeline time. September added **570,266** records in **6 min 59 sec** and the combined release matched V1 across all five core tables. Both workers were removed. Private S3 holds the source data, Delta history, batch reports and verified exports. [Implementation report](FINAL_IMPLEMENTATION_REPORT.md) · [AWS cost summary](docs/AWS_COSTS.md)
 
 ## Known limitations and future scope
 
