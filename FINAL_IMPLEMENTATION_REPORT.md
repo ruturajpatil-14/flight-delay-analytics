@@ -29,7 +29,7 @@ The full Python suite passed **41 tests**. A later focused rerun passed **19 tes
 
 The January–September local migration read pinned V1 snapshots and processed the existing **5,298,998** records into the separate V2 layout in **141.827 seconds**. All five core dataset checksums match the published V1 manifest. The Route Explorer generated **359 origin shards** totaling **21,862,341 bytes**, with a largest shard of **993,761 bytes**. The migrated V2 Delta lakehouse and the new candidate assets are available under `data/lakehouse` and `output/v2/public-data` on the development Mac.
 
-The local Delta tree measured **421,964,791 bytes** and the complete JSON bundle measured **28,257,608 bytes**. A clean Node 24 install, frontend unit tests, TypeScript check and Next.js production build passed. The browser check exercised LAX → JFK and JFK → LAX on real data, including carrier comparisons, monthly trends, hour detail and delay causes. The local Streamlit view passed the same route-detail smoke check. The S3A configuration loaded Hadoop **3.5.0**, the matching AWS connector and SDK bundle **2.35.4**, the instance-role provider and Delta's single-driver S3 LogStore in a local Spark session. Actual S3 reads and writes remain part of the approved cloud test.
+The local Delta tree measured **421,964,791 bytes** and the complete JSON bundle measured **28,257,608 bytes**. A clean Node 24 install, frontend unit tests, TypeScript check and Next.js production build passed. The browser check exercised LAX → JFK and JFK → LAX on real data, including carrier comparisons, monthly trends, hour detail and delay causes. The local Streamlit view passed the same route-detail smoke check. The S3A configuration loaded Hadoop **3.5.0**, the matching AWS connector and SDK bundle **2.35.4**, the instance-role provider and Delta's single-driver S3 LogStore in a local Spark session.
 
 ## Verified AWS execution
 
@@ -42,7 +42,11 @@ Airflow ran the approved jobs on December 4, 2026 IST using two sequential `m7i-
 
 The January–August release matched the corresponding V1 rows in all five core tables. The final January–September release covered **5,298,998 scheduled flights** and matched all five V1 table checksums. All **359 Route Explorer shards** matched the locally validated V2 hashes. A read-only audit compared the pinned Delta file references for all 11 analytical and operational data tables. January–August stayed intact. A local Spark time-travel check on copies of the two AWS airline Gold snapshots also matched the older rows in both directions.
 
+A post-release Airflow run compared January–September against the live S3 manifest and skipped the processing and publication tasks because all nine source checksums were unchanged.
+
 CloudFormation reported `DELETE_COMPLETE` for both worker stacks and all 11 resources in each stack. The EC2, root EBS and network interface checks confirmed cleanup. The temporary public IPv4 addresses were released, there were no project Elastic IPs and the S3 writer lock was absent. The termination-protected `flight-analytics-v2-lakehouse` stack retained the private, encrypted and versioned S3 Standard bucket. The bucket held **812,731,456 bytes** including retained versions and temporary staging. [Cost summary](docs/AWS_COSTS.md) · [Cloud runbook](docs/AWS_RUNBOOK.md)
+
+The measured S3 footprint costs about **$0.02 per month** at the listed storage rate before credits, tax and request charges. The 88,570 bytes in temporary staging are covered by the staging-only lifecycle rule. The preflight budget was **$0.83** including a conservative tax allowance and first-month storage. The Free plan remained active. The AWS API reported an account-wide credit decrease of **$0.081371** between checks. [AWS resource and cost details](docs/AWS_COSTS.md)
 
 ## Public deployment
 

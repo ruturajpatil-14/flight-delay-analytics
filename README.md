@@ -2,7 +2,7 @@
 
 An Automated Big Data Analytics Platform Using PySpark, Delta Lake and AWS
 
-A PySpark Medallion pipeline and interactive dashboard for the C-DAC PGCP-BDA project. Analyze historical U.S. airline punctuality, cancellations, airport and route hotspots, and reported causes of delays. The public V1 release covers January–September 2026 and 5,298,998 scheduled flights in the BTS reporting-carrier dataset.
+A PySpark Medallion pipeline and interactive dashboard for the C-DAC PGCP-BDA project. Analyze historical U.S. airline punctuality, cancellations, airport and route hotspots, and reported causes of delays. The public V2 release covers January–September 2026 and 5,298,998 scheduled flights in the BTS reporting-carrier dataset.
 
 [Open the live Flight Delay Analytics dashboard](https://flight-delay-analytics-one.vercel.app/)
 
